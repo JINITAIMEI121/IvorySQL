@@ -60,8 +60,6 @@ Datum pg_get_functiondef_mul(PG_FUNCTION_ARGS)
         if (get_call_result_type(fcinfo, NULL, &tuple_desc) != TYPEFUNC_COMPOSITE)
         {
             ereport(ERROR, (errcode(ERRCODE_FEATURE_NOT_SUPPORTED), errmsg("function returning non-composite called in context that cannot accept type non-composite")));
-            SPI_finish();
-            SRF_RETURN_DONE(funcctx);
         }
         info->result_tuple_meta = TupleDescGetAttInMetadata(tuple_desc);
         info->result_desc = tuple_desc;
@@ -83,6 +81,11 @@ Datum pg_get_functiondef_mul(PG_FUNCTION_ARGS)
             appendStringInfo(&query, ", pg_get_functiondef(%d)", info->oids[i]);
         }
         appendStringInfoChar(&query, ';');
+        if (SPI_OK_CONNECT != SPI_connect())
+        {
+            ereport(ERROR, (errmsg("SPI connect failed: %s", SPI_result_code_string(SPI_result))));
+            PG_RETURN_NULL();
+        }
         if (SPI_execute(query.data, true, 0) != SPI_OK_SELECT)
         {
             ereport(ERROR, errmsg("SPI select failed!"));
@@ -91,11 +94,14 @@ Datum pg_get_functiondef_mul(PG_FUNCTION_ARGS)
         }
         /* Materialize the results outside the SPI context so the SPI stack
          * stays balanced even if the SRF is terminated early or interleaved
-         * with other SRF instances. */
+         * with other SRF instances. Materialize in the multi-call context,
+         * then restore the caller's context before leaving the first-call
+         * block. */
+        MemoryContextSwitchTo(funcctx->multi_call_memory_ctx);
         funcdefs = palloc0(info->count * sizeof(char *));
         for (int i = 0; i < info->count; i++)
         {
-            char *v = SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1);
+            char *v = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, i + 1);
             funcdefs[i] = v ? pstrdup(v) : NULL;
         }
         info->funcdefs = funcdefs;
