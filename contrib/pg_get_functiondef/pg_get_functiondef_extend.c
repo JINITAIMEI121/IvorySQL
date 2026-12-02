@@ -80,6 +80,10 @@ Datum pg_get_functiondef_extend(PG_FUNCTION_ARGS)
 		funcctx = SRF_FIRSTCALL_INIT();
 		old_context = MemoryContextSwitchTo(funcctx->multi_call_memory_ctx);
 
+		/* NULL input is not supported (the SQL declaration is STRICT) */
+		if (PG_ARGISNULL(0))
+			PG_RETURN_NULL();
+
 		arguments_raw = PG_GETARG_ARRAYTYPE_P(0);
 		deconstruct_array_builtin((ArrayType *)arguments_raw, TEXTOID, &arguments, NULL, &count_of_arguments);
 
