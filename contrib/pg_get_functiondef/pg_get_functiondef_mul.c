@@ -22,7 +22,7 @@ struct FunctionInfoData
     Oid *oids;                        /* user input */
     int cursor;                       /* the current indexof the oids[] */
     int count;                        /* How many tuples will return? */
-    SPITupleTable *spi_table;         /* The result of SPI_execute */
+    char **funcdefs;                  /* Materialized pg_get_functiondef results */
 };
 
 PG_FUNCTION_INFO_V1(pg_get_functiondef_mul);
@@ -35,19 +35,25 @@ Datum pg_get_functiondef_mul(PG_FUNCTION_ARGS)
     if (SRF_IS_FIRSTCALL())
     {
         StringInfoData query;
-        AnyArrayType *oids_array = PG_GETARG_ANY_ARRAY_P(1);
+        AnyArrayType *oids_array;
         Datum *oids;
         int count;
         TupleDesc tuple_desc;
+        MemoryContext old_context;
+        char **funcdefs;
 
-        if (SPI_OK_CONNECT != SPI_connect())
-        {
-            ereport(ERROR, (errmsg("SPI connect failed: %s", SPI_result_code_string(SPI_result))));
+        /* NULL inputs are not supported (the SQL declaration is STRICT) */
+        if (PG_ARGISNULL(0) || PG_ARGISNULL(1))
             PG_RETURN_NULL();
-        }
+
+        oids_array = PG_GETARG_ANY_ARRAY_P(1);
 
         funcctx = SRF_FIRSTCALL_INIT();
-        info = (FunctionInfo)palloc(sizeof(struct FunctionInfoData));
+        /* All data that must survive across SRF calls is allocated in the
+         * multi-call memory context; the SPI stack is kept balanced inside
+         * this first call only. */
+        old_context = MemoryContextSwitchTo(funcctx->multi_call_memory_ctx);
+        info = (FunctionInfo)palloc0(sizeof(struct FunctionInfoData));
         funcctx->user_fctx = info;
 
         /* If can't return composite type, end the work */
@@ -83,18 +89,26 @@ Datum pg_get_functiondef_mul(PG_FUNCTION_ARGS)
             SPI_finish();
             PG_RETURN_NULL();
         }
-        info->spi_table = SPI_tuptable;
+        /* Materialize the results outside the SPI context so the SPI stack
+         * stays balanced even if the SRF is terminated early or interleaved
+         * with other SRF instances. */
+        funcdefs = palloc0(info->count * sizeof(char *));
+        for (int i = 0; i < info->count; i++)
+        {
+            char *v = SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1);
+            funcdefs[i] = v ? pstrdup(v) : NULL;
+        }
+        info->funcdefs = funcdefs;
         info->cursor = 1;
+
+        SPI_finish();
+        MemoryContextSwitchTo(old_context);
     }
     funcctx = SRF_PERCALL_SETUP();
     info = (FunctionInfo)(funcctx->user_fctx);
     /* If cursor > count, means that all the tuple returned */
     if (info->cursor > info->count)
     {
-        pfree(info->oids);
-        FreeTupleDesc(info->result_desc);
-        pfree(info);
-        SPI_finish();
         SRF_RETURN_DONE(funcctx);
     }
     else
@@ -102,7 +116,7 @@ Datum pg_get_functiondef_mul(PG_FUNCTION_ARGS)
         char **tuple_values;
         HeapTuple tuple;
         Datum tuple_return;
-        char *record = SPI_getvalue(info->spi_table->vals[0], info->spi_table->tupdesc, info->cursor);
+        char *record = info->funcdefs[info->cursor - 1];
         tuple_values = palloc(2 * sizeof(char *));
         tuple_values[0] = palloc(sizeof(char) * 16);
         sprintf(tuple_values[0], "%d", info->oids[info->cursor - 1]);
