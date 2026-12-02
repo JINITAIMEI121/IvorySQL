@@ -2346,9 +2346,12 @@ updatexml(List *args)
 	if (args->length % 2 == 0)
 	{
 		l = list_tail(args);
-		nsp= lfirst(l);
-		ns = text_to_cstring(DatumGetTextP(PointerGetDatum(nsp)));
-		has_namespace = true;
+		nsp = lfirst(l);
+		if (nsp != NULL)
+		{
+			ns = text_to_cstring(DatumGetTextP(PointerGetDatum(nsp)));
+			has_namespace = true;
+		}
 
 		tmp = list_delete_last(args);
 	}
